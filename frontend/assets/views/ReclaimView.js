@@ -30,6 +30,10 @@ const ReclaimView = {
         </tr>
       </tbody>
     </table>
+    </div>
+    <p style="margin-top:0.75rem;font-size:0.8rem;color:var(--fg-dim)">
+      干釉渣只进废斗、单独过秤，不并入回收克重（回收只防干渣混入好釉，不负责放行装车）。
+    </p>
   </section>
   `,
 };

@@ -35,6 +35,30 @@ def hold_token(conn: sqlite3.Connection, code: str, holder: str) -> dict[str, An
     conn.commit()
     return get_booth(conn, code)
 
+
+class CarNotCleaned(Exception):
+    """喷釉位服务不得把未扫的车登记成在枪下。"""
+
+    def __init__(self, car_no: str):
+        super().__init__(f"窑车{car_no}未清扫，不得登记到喷釉位枪下")
+        self.car_no = car_no
+
+
+def register_under_gun(
+    conn: sqlite3.Connection, booth: str, car_no: str, operator: str
+) -> dict[str, Any]:
+    """登记车辆到喷釉位枪下；未清扫不得登记。"""
+    row = conn.execute("SELECT cleaned FROM kiln_cars WHERE car_no=?", (car_no,)).fetchone()
+    if row is None or not row["cleaned"]:
+        raise CarNotCleaned(car_no)
+    booth_row = get_booth(conn, booth)
+    conn.execute(
+        "UPDATE spray_booths SET holder=?, last_token=? WHERE booth_code=?",
+        (car_no, operator, booth),
+    )
+    conn.commit()
+    return {"booth": booth, "car_no": car_no, "holder": car_no, "operator": operator}
+
 def booth_hint_0(ctx: dict[str, object] | None = None) -> dict[str, object]:
     """spray_booth 领域提示 #0，供 policy/总览引用。"""
     base = ctx or {}

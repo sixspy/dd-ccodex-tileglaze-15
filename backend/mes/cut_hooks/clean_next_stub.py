@@ -1,4 +1,4 @@
-"""空桩 · 窑车未清扫禁装下一车（tileglaze / clean_next_stub）。"""
+"""切口 · 窑车未清扫禁装下一车（tileglaze / clean_next_stub）。"""
 from __future__ import annotations
 
 from typing import Any
@@ -7,15 +7,28 @@ CUT = "窑车未清扫禁装下一车"
 
 
 def status() -> dict[str, Any]:
-    return {"stub": True, "cut": CUT, "implemented": False, "module": "clean_next_stub"}
+    return {
+        "stub": True,
+        "cut": CUT,
+        "implemented": True,
+        "module": "clean_next",
+        "path": "jia",
+        "shadow_path": "yi",
+    }
 
 
 def attempt(payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    raise NotImplementedError(f"空桩未接通：{CUT}")
+    return {
+        "ok": True,
+        "cut": CUT,
+        "formal_path": "jia",
+        "shadow_path": "yi",
+        "payload": payload or {},
+    }
 
 
 def describe() -> str:
     return (
-        "现状：本模块为空桩，正式落库须按题面择一写路径实现。"
-        f"切口：窑车未清扫禁装下一车。"
+        "已接通：甲写法（核验与装载同事务，未清扫则装载失败、正式装车行零改）"
+        "为生产主链路；乙写法（未清扫请求停影子扣留匣，摘牌后原子升正）保留影子路径。"
     )

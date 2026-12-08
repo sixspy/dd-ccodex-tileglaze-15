@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data"
-DB_PATH = DATA / "tileglaze.db"
+DB_PATH = Path(os.environ.get("TILEGLAZE_DB", DATA / "tileglaze.db"))
 FIXTURES = ROOT / "fixtures" / "seed.json"
 
 SCHEMA = [
@@ -114,27 +115,38 @@ SCHEMA = [
         detail TEXT,
         created_at TEXT
     )""",
+    """CREATE TABLE IF NOT EXISTS waste_weighings (
+        id INTEGER PRIMARY KEY,
+        car_no TEXT NOT NULL,
+        grams REAL NOT NULL,
+        operator TEXT,
+        target_requested TEXT,
+        reason TEXT,
+        created_at TEXT
+    )""",
     "CREATE INDEX IF NOT EXISTS idx_runs_status ON glaze_runs(status)",
     "CREATE INDEX IF NOT EXISTS idx_runs_car ON glaze_runs(car_no)",
     "CREATE INDEX IF NOT EXISTS idx_runs_no ON glaze_runs(run_no)",
 ]
 
 
-def connect() -> sqlite3.Connection:
-    DATA.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+def connect(path: Path | None = None) -> sqlite3.Connection:
+    target = Path(path) if path is not None else DB_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(target, check_same_thread=False, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=15000")
     return conn
 
 
-def bootstrap() -> sqlite3.Connection:
-    conn = connect()
+def bootstrap(path: Path | None = None) -> sqlite3.Connection:
+    conn = connect(path)
     for sql in SCHEMA:
         conn.execute(sql)
     conn.commit()
-    if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
-        seed(conn)
+    # Seed idempotently every boot so new operators/tables reach existing DBs.
+    seed(conn)
     return conn
 
 

@@ -1,6 +1,7 @@
 """瓷砖施釉窑台 · FastAPI（MES 查询串风格）。"""
 from __future__ import annotations
 
+import contextvars
 import sqlite3
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from pydantic import BaseModel, Field
 from backend.bootstrap.db import bootstrap, table_counts
 from backend.bootstrap import operators
 from backend.mes import (
+    clean_next,
     glaze_line,
     kiln_cars,
     kiln_schedule,
@@ -51,16 +53,48 @@ class RuleError(Exception):
     pass
 
 
+def set_conn(value: sqlite3.Connection | None) -> None:
+    """允许测试注入隔离库连接。"""
+    global _conn
+    _conn = value
+
+
 def conn() -> sqlite3.Connection:
     global _conn
-    if _conn is None:
-        _conn = bootstrap()
+    if _conn is not None:  # 测试注入的单连接
+        return _conn
+    scoped = _request_conn.get()
+    if scoped is not None:
+        return scoped
+    _conn = bootstrap()
     return _conn
+
+
+_request_conn: contextvars.ContextVar[sqlite3.Connection | None] = contextvars.ContextVar(
+    "tileglaze_request_conn", default=None
+)
+
+
+@app.middleware("http")
+async def _db_scope(request: Request, call_next):
+    """每请求独立连接：并发请求各自持事务，不让两路争用串到一个连接上。"""
+    if _conn is not None:
+        return await call_next(request)
+    c = bootstrap()
+    token = _request_conn.set(c)
+    try:
+        return await call_next(request)
+    finally:
+        _request_conn.reset(token)
+        if c.in_transaction:
+            c.rollback()
+        c.close()
 
 
 @app.on_event("startup")
 def _startup() -> None:
-    conn()
+    # 只把库建好/播种，不占住一根全局连接（否则并发请求会串到同一事务）。
+    bootstrap().close()
 
 
 def _token(authorization: str | None = None, x_token: str | None = None) -> str | None:
@@ -323,6 +357,126 @@ def hook_wet_align_stub():
 @app.get("/api/mes/cut_hooks/clean_next_stub")
 def hook_clean_next_stub():
     return clean_next_stub.status()
+
+
+@app.exception_handler(clean_next.CleanNextBlocked)
+async def _clean_blocked(_: Request, exc: clean_next.CleanNextBlocked):
+    return JSONResponse(
+        {"ok": False, "error": str(exc), "car_no": exc.car_no, "stage": exc.stage,
+         "returned_to_ground": True},
+        status_code=409,
+    )
+
+
+@app.exception_handler(kiln_cars.CarNotCleaned)
+@app.exception_handler(glaze_line.CarNotCleaned)
+@app.exception_handler(spray_booth.CarNotCleaned)
+async def _car_not_cleaned(_: Request, exc: Exception):
+    return JSONResponse(
+        {"ok": False, "error": str(exc), "car_no": getattr(exc, "car_no", None),
+         "returned_to_ground": True},
+        status_code=409,
+    )
+
+
+@app.exception_handler(mutex_lane.MutexLaneLost)
+async def _lane_lost(_: Request, exc: mutex_lane.MutexLaneLost):
+    return JSONResponse(
+        {"ok": False, "error": str(exc), "car_no": exc.car_no, "lock": exc.lock_name,
+         "winner": exc.winner, "returned_to_ground": True},
+        status_code=409,
+    )
+
+
+class LoadBody(BaseModel):
+    car_no: str
+    run_id: int
+    lane: str = "A"
+
+
+@app.get("/api/mes/clean_next/status")
+def api_clean_next_status(
+    car: str = Query(default="K-11"),
+    authorization: str | None = Header(default=None),
+    x_token: str | None = Header(default=None),
+):
+    _user(authorization, x_token)
+    return {
+        "car": car,
+        "button": clean_next.load_button_state(conn(), car),
+        "cleaned": kiln_cars.get_car(conn(), car)["cleaned"],
+    }
+
+
+@app.post("/api/mes/load")
+def api_mes_load(
+    body: LoadBody,
+    authorization: str | None = Header(default=None),
+    x_token: str | None = Header(default=None),
+):
+    """甲写法主链路：核验清扫牌与装载同事务。"""
+    user = _user(authorization, x_token, write=True)
+    return clean_next.attempt_load_jia(
+        conn(), body.car_no, body.run_id, operator=user["username"], lane=body.lane
+    )
+
+
+@app.post("/api/mes/load/yi")
+def api_mes_load_yi(
+    body: LoadBody,
+    authorization: str | None = Header(default=None),
+    x_token: str | None = Header(default=None),
+):
+    """乙写法：未清扫请求只停影子扣留匣。"""
+    user = _user(authorization, x_token, write=True)
+    return clean_next.attempt_load_yi(
+        conn(), body.car_no, body.run_id, operator=user["username"], lane=body.lane
+    )
+
+
+@app.post("/api/mes/load/promote")
+def api_mes_load_promote(
+    body: LoadBody,
+    authorization: str | None = Header(default=None),
+    x_token: str | None = Header(default=None),
+):
+    user = _user(authorization, x_token, write=True)
+    return clean_next.promote_held_yi(conn(), body.car_no, operator=user["username"])
+
+
+@app.post("/api/mes/cars/{car_no}/sweep")
+def api_mes_mark_swept(
+    car_no: str,
+    authorization: str | None = Header(default=None),
+    x_token: str | None = Header(default=None),
+):
+    """清扫工摘牌：明确动作，不由装车路径代写。"""
+    _user(authorization, x_token, write=True)
+    return kiln_cars.mark_cleaned(conn(), car_no, "上一车釉点铲净")
+
+
+@app.get("/api/mes/clean_next/handover")
+def api_clean_next_handover(
+    car: str = Query(...),
+    prev: str = Query(default=""),
+    new: str = Query(default=""),
+    authorization: str | None = Header(default=None),
+    x_token: str | None = Header(default=None),
+):
+    _user(authorization, x_token)
+    return clean_next.handover_check(conn(), car, previous_operator=prev, new_operator=new)
+
+
+@app.get("/api/mes/clean_next/waste")
+def api_clean_next_waste(
+    authorization: str | None = Header(default=None),
+    x_token: str | None = Header(default=None),
+):
+    _user(authorization, x_token)
+    rows = conn().execute(
+        "SELECT * FROM waste_weighings ORDER BY id DESC LIMIT 100"
+    ).fetchall()
+    return {"items": [dict(r) for r in rows], "reclaim_total_g": reclaim.total_reclaim_g(conn())}
 
 
 @app.get("/")

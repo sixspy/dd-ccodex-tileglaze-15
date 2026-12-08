@@ -17,6 +17,12 @@
       "password": "view01",
       "role": "viewer",
       "display_name": "只读质检"
+    },
+    {
+      "username": "glaze02",
+      "password": "glaze02",
+      "role": "operator",
+      "display_name": "淋釉乙班"
     }
   ],
   "rows": [
@@ -124,6 +130,7 @@
     {
       "table": "run_events",
       "data": {
+        "id": 1,
         "run_id": 1,
         "event_type": "kiln_enter",
         "detail": "窑车K-08进Z2段",

@@ -50,6 +50,46 @@ def open_batch(conn: sqlite3.Connection, batch_no: str, run_id: int, pail_no: st
     cur = conn.execute("SELECT * FROM reclaim_batches WHERE batch_no=?", (batch_no,))
     return dict(cur.fetchone())
 
+
+def total_reclaim_g(conn: sqlite3.Connection) -> float:
+    """回收釉总重（种子批 95g + 孪生对齐），干渣不得并入。"""
+    cur = conn.execute("SELECT COALESCE(SUM(reclaim_g), 0) FROM reclaim_batches")
+    return float(cur.fetchone()[0])
+
+
+def sweep_dry_dregs(
+    conn: sqlite3.Connection,
+    car_no: str,
+    grams: float,
+    target: str,
+    operator: str,
+    note: str = "",
+) -> dict[str, Any]:
+    """干釉渣只进废斗并单独过秤；要求进回收桶则拒，不得混进好釉。
+
+    返回 accepted 表示干渣是否按请求被接纳（进回收桶一律拒绝）。
+    无论接纳与否，干渣都必须过秤另记到 waste_weighings，不并入回收批。
+    """
+    target_map = {"waste_bin": "waste_bin", "waste": "waste_bin", "reclaim": "reclaim"}
+    want = target_map.get(str(target), str(target))
+    routed = "waste_bin"
+    accepted = want == "waste_bin"
+    conn.execute(
+        """INSERT INTO waste_weighings(car_no, grams, operator, target_requested, reason, created_at)
+        VALUES (?,?,?,?,?,?)""",
+        (car_no, grams, operator, str(target), note or ("干渣进废斗" if accepted else "干渣拒入回收桶"), _now()),
+    )
+    conn.commit()
+    return {
+        "car_no": car_no,
+        "grams": grams,
+        "weighed_g": grams,
+        "accepted": accepted,
+        "routed_to": routed,
+        "target_requested": str(target),
+        "reason": "dry_dregs_only_waste_bin" if not accepted else "waste_bin_ok",
+    }
+
 def reclaim_hint_0(ctx: dict[str, object] | None = None) -> dict[str, object]:
     """reclaim 领域提示 #0，供 policy/总览引用。"""
     base = ctx or {}

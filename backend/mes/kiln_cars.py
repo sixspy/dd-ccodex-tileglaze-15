@@ -6,6 +6,14 @@ from datetime import datetime, timezone
 from typing import Any
 
 
+class CarNotCleaned(Exception):
+    """窑车清扫牌仍挂未扫，装载被拒。"""
+
+    def __init__(self, car_no: str):
+        super().__init__(f"窑车{car_no}未清扫，禁止装下一车")
+        self.car_no = car_no
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -33,11 +41,18 @@ def mark_cleaned(conn: sqlite3.Connection, car_no: str, note: str = "") -> dict[
 
 
 def attach_run(conn: sqlite3.Connection, car_no: str, run_id: int) -> dict[str, Any]:
-    conn.execute(
-        "UPDATE kiln_cars SET last_run_id=?, load_status='loaded', updated_at=? WHERE car_no=?",
-        (run_id, _now(), car_no),
-    )
-    conn.commit()
+    """窑车调度服务：装载入口必须先核验清扫牌；未扫则拒绝写入正式装车行。"""
+    from backend.mes import clean_next
+
+    try:
+        with clean_next._txn(conn):
+            clean_next.assert_clean(conn, car_no, stage="dispatch:attach_run")
+            conn.execute(
+                "UPDATE kiln_cars SET last_run_id=?, load_status='loaded', updated_at=? WHERE car_no=?",
+                (run_id, _now(), car_no),
+            )
+    except clean_next.CleanNextBlocked as blocked:
+        raise CarNotCleaned(car_no) from blocked
     return get_car(conn, car_no)
 
 

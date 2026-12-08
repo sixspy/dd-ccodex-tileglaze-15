@@ -116,6 +116,58 @@ def status_summary(conn: sqlite3.Connection) -> dict[str, int]:
     return {row[0]: row[1] for row in cur.fetchall()}
 
 
+class CarNotCleaned(Exception):
+    """淋釉线服务不得为未清扫的车开淋。"""
+
+    def __init__(self, car_no: str):
+        super().__init__(f"窑车{car_no}未清扫，淋釉线不为它开淋")
+        self.car_no = car_no
+
+
+def _clean_tag(conn: sqlite3.Connection, car_no: str) -> bool:
+    row = conn.execute("SELECT cleaned FROM kiln_cars WHERE car_no=?", (car_no,)).fetchone()
+    if row is None:
+        raise CarNotCleaned(car_no)
+    return bool(row["cleaned"])
+
+
+def start_spray(
+    conn: sqlite3.Connection, car_no: str, booth: str, operator: str
+) -> dict[str, Any]:
+    """开淋入口：未清扫的车不得开淋；也不得因车靠近就开阀。"""
+    if not _clean_tag(conn, car_no):
+        raise CarNotCleaned(car_no)
+    booth_row = conn.execute(
+        "SELECT * FROM spray_booths WHERE booth_code=?", (booth,)
+    ).fetchone()
+    if booth_row is None:
+        raise KeyError(booth)
+    if not booth_row["gun_centered"]:
+        return {"opened": False, "reason": "gun_off", "car_no": car_no}
+    conn.execute("UPDATE spray_booths SET holder=? WHERE booth_code=?", (operator, booth))
+    conn.execute(
+        "UPDATE glaze_runs SET spray_booth=?, status='spraying', updated_at=? WHERE car_no=? AND status='draft'",
+        (booth, _now(), car_no),
+    )
+    conn.commit()
+    return {"opened": True, "reason": "clean_and_centered", "car_no": car_no, "booth": booth}
+
+
+def proximity_probe(conn: sqlite3.Connection, car_no: str, booth: str) -> dict[str, Any]:
+    """车靠近不等于开阀：只报告阀态，未清扫则阀保持关闭。"""
+    clean = _clean_tag(conn, car_no)
+    if not clean:
+        return {"car_no": car_no, "booth": booth, "valve_open": False, "reason": "car_dirty"}
+    booth_row = conn.execute(
+        "SELECT * FROM spray_booths WHERE booth_code=?", (booth,)
+    ).fetchone()
+    if booth_row is None:
+        return {"car_no": car_no, "booth": booth, "valve_open": False, "reason": "booth_unknown"}
+    if not booth_row["gun_centered"]:
+        return {"car_no": car_no, "booth": booth, "valve_open": False, "reason": "gun_off"}
+    return {"car_no": car_no, "booth": booth, "valve_open": False, "reason": "proximity_only"}
+
+
 def sort_key_for(field: str) -> str:
     allowed = {"run_no", "car_no", "status", "viscosity_cp", "wet_g", "created_at"}
     return field if field in allowed else "id"

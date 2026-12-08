@@ -155,3 +155,17 @@ table.mes-data tr.expanded-row td {
   cursor: pointer;
 }
 .err { color: var(--danger); font-size: 0.85rem; margin-top: 0.5rem; }
+.ok { color: var(--accent); font-size: 0.85rem; margin-top: 0.5rem; }
+.load-btn {
+  padding: 0.3rem 0.7rem; border-radius: 6px; border: 1px solid var(--accent);
+  background: var(--accent); color: #0a1a10; font-weight: 600; cursor: pointer;
+}
+.load-btn.grey, .load-btn:disabled {
+  background: #233528; color: var(--fg-dim); border-color: var(--border);
+  cursor: not-allowed; opacity: 0.65;
+}
+.sweep-btn {
+  padding: 0.3rem 0.7rem; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--bg-row); color: var(--fg); cursor: pointer;
+}
+.sweep-btn:disabled { opacity: 0.45; cursor: not-allowed; }
